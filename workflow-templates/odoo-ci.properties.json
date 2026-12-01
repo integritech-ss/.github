@@ -1,0 +1,7 @@
+{
+  "name": "Odoo 19 CI (Integritech)",
+  "description": "Lint (pre-commit ou pylint-odoo) et tests d'installation des modules Odoo 19, sur le runner odoo de l'organisation.",
+  "iconName": "octicon mark-github",
+  "categories": ["Python"],
+  "filePatterns": ["__manifest__\\.py$"]
+}

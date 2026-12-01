@@ -1,0 +1,7 @@
+{
+  "name": "Python CI (Integritech)",
+  "description": "ruff check et pytest d'un projet Python (uv ou pip), sur les runners Linux de l'organisation.",
+  "iconName": "octicon mark-github",
+  "categories": ["Python"],
+  "filePatterns": ["pyproject.toml$", "uv.lock$", "requirements.*\\.lock$"]
+}

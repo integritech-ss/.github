@@ -1,0 +1,88 @@
+name: Odoo CI
+
+# Lint and tests of Odoo 19 modules, before Odoo.sh (which tests every pushed branch too).
+# Runs on the runner labelled odoo : it holds the Odoo 19 sources and their venv in /opt/odoo19 (odoo/ and venv/,
+# pre-commit and pylint-odoo installed). No GitHub fallback : GitHub's runners don't have them.
+# The modules are the folders of the repository holding a __manifest__.py (OCA layout, one module per folder).
+# Each run installs them with their tests on a throwaway database ci_<run id>, in a postgres:16 service.
+# Odoo Enterprise modules aren't on the runner : a module that depends on one can't be installed here.
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+  push:
+    branches: [$default-branch]
+  workflow_dispatch:
+
+concurrency:
+  group: odoo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ODOO: /opt/odoo19
+
+jobs:
+  lint:
+    name: Lint (pre-commit or pylint-odoo)
+    runs-on: [self-hosted, Linux, odoo]
+    steps:
+      - uses: actions/checkout@v7
+      # The repository's own pre-commit config when it has one (oca-addons-repo-template), pylint-odoo otherwise
+      - name: Lint
+        run: |
+          if [ -f .pre-commit-config.yaml ]; then
+            "$ODOO/venv/bin/pre-commit" run --all-files --show-diff-on-failure
+          else
+            modules=$(find . -mindepth 2 -maxdepth 2 -name __manifest__.py -printf '%h\n' | sort)
+            [ -z "$modules" ] && { echo "No Odoo module in this repository"; exit 0; }
+            "$ODOO/venv/bin/pylint" --load-plugins=pylint_odoo -d all -e odoolint $modules
+          fi
+
+  tests:
+    name: Install and tests (Odoo 19)
+    needs: lint
+    runs-on: [self-hosted, Linux, odoo]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        # A free port of the runner : several jobs can run side by side
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Modules
+        id: modules
+        run: |
+          modules=$(find . -mindepth 2 -maxdepth 2 -name __manifest__.py -printf '%h\n' | xargs -rn1 basename | sort | paste -sd,)
+          [ -z "$modules" ] && { echo "No Odoo module in this repository"; exit 1; }
+          echo "Modules : $modules"
+          echo "list=$modules" >> "$GITHUB_OUTPUT"
+      # odoo-bin can end with 0 despite failed tests : the log is checked for errors too
+      - name: Install with tests
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -o pipefail
+          # A free port for the HTTP tests (HttpCase) : several runners share the VM
+          httpPort=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          "$ODOO/venv/bin/python" "$ODOO/odoo/odoo-bin" \
+            --addons-path="$ODOO/odoo/addons,$ODOO/odoo/odoo/addons,$GITHUB_WORKSPACE" \
+            --db_host 127.0.0.1 --db_port "$PGPORT" --db_user odoo --db_password odoo \
+            -d "ci_${{ github.run_id }}" -i "${{ steps.modules.outputs.list }}" \
+            --test-enable --stop-after-init --log-level=test \
+            --http-interface 127.0.0.1 --http-port "$httpPort" 2>&1 | tee odoo.log
+          if grep -qE " (ERROR|CRITICAL) " odoo.log; then
+            echo "::error::Errors in the Odoo log"
+            grep -E " (ERROR|CRITICAL) " odoo.log | head -50
+            exit 1
+          fi

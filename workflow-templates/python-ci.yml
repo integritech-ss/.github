@@ -1,0 +1,47 @@
+name: CI
+
+# Lint (ruff check) and tests (pytest) of a Python project, on the organisation's self-hosted Linux runners.
+# With a uv.lock : uv sync --locked. Without : the project and its "dev" extra installed with uv pip.
+# Lint only, no `ruff format` : it would break the `name : str` style.
+# The runner comes from this repository's variable RUNNER_LINUX (Settings → Secrets and variables → Actions → Variables,
+# value ["self-hosted","Linux","X64"]). Without it, or set to "ubuntu-latest", GitHub's runners.
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - docs/**
+  push:
+    branches: [$default-branch]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint and tests
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: |
+          if [ -f uv.lock ]; then
+            uv sync --locked
+          else
+            uv venv
+            uv pip install -e ".[dev]" || uv pip install -e .
+            uv pip install pytest ruff
+          fi
+      - name: Lint
+        run: uv run ruff check .
+      - name: Tests
+        if: hashFiles('tests/**') != ''
+        run: uv run pytest -q
